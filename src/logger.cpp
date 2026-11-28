@@ -73,9 +73,9 @@ bool Logger::init(
 {
     log_dir_ = log_dir;
     file_prefix_ = file_prefix;
-    file_min_level_ = file_level;
-    console_output_ = console_output;
-    console_min_level_ = console_level;
+    setFileLevel(file_level);
+    setConsoleOutput(console_output);
+    setConsoleLevel(console_level);
     max_file_size_ = max_size;
     max_files_ = max_files;
 
@@ -123,8 +123,8 @@ void Logger::log(LogLevel level, const std::string& message, const SourceLocatio
         std::call_once(init_flag_, [this]() { init(); });
     }
 
-    const bool to_file = !log_dir_.empty() && level >= file_min_level_;
-    const bool to_console = console_output_ && level >= console_min_level_;
+    const bool to_file = !log_dir_.empty() && level >= file_min_level_.load(std::memory_order_relaxed);
+    const bool to_console = console_output_.load(std::memory_order_relaxed) && level >= console_min_level_.load(std::memory_order_relaxed);
     if (!to_file && !to_console)
     {
         return;
@@ -162,9 +162,9 @@ void Logger::raw(const std::string& message, LogLevel level)
 
 void Logger::loggerThread()
 {
+    std::queue<LogMessage> messages;
     while (true)
     {
-        std::vector<LogMessage> messages;
         bool should_flush = false;
         {
             std::unique_lock<std::mutex> lock(queue_mutex_);
@@ -176,11 +176,8 @@ void Logger::loggerThread()
             {
                 break;
             }
-            while (!message_queue_.empty())
-            {
-                messages.push_back(std::move(message_queue_.front()));
-                message_queue_.pop();
-            }
+            // Hand off the whole batch; drain and destroy messages outside the lock.
+            messages.swap(message_queue_);
 
             if (flush_requested_.load(std::memory_order_acquire))
             {
@@ -188,11 +185,13 @@ void Logger::loggerThread()
             }
         }
 
-        for (const auto& msg : messages)
+        const bool has_messages = !messages.empty();
+        for (; !messages.empty(); messages.pop())
         {
+            const auto& msg = messages.front();
             try
             {
-                if (log_file_.is_open() && msg.level >= file_min_level_)
+                if (log_file_.is_open() && msg.level >= file_min_level_.load(std::memory_order_relaxed))
                 {
                     checkRotate();
                     if (msg.raw || raw_output_)
@@ -235,7 +234,7 @@ void Logger::loggerThread()
                     }
                 }
 
-                if (console_output_ && msg.level >= console_min_level_)
+                if (console_output_.load(std::memory_order_relaxed) && msg.level >= console_min_level_.load(std::memory_order_relaxed))
                 {
                     std::stringstream console_ss;
                     if (color_output_)
@@ -292,7 +291,7 @@ void Logger::loggerThread()
             }
         }
 
-        if (log_file_.is_open() && (!messages.empty() || should_flush))
+        if (log_file_.is_open() && (has_messages || should_flush))
         {
             log_file_.flush();
         }

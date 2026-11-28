@@ -106,7 +106,7 @@ public:
 
     // ========== Chainable Configuration Methods ==========
     // All setters return Logger& to support fluent interface.
-    // Call init() as the terminal operation after configuration.
+    // Only the two sink levels and console output switch may also be set after init().
 
     Logger& setLogDir(const std::string& log_dir)
     {
@@ -120,17 +120,17 @@ public:
     }
     Logger& setFileLevel(LogLevel level)
     {
-        file_min_level_ = level;
+        file_min_level_.store(level, std::memory_order_relaxed);
         return *this;
     }
     Logger& setConsoleOutput(bool enable)
     {
-        console_output_ = enable;
+        console_output_.store(enable, std::memory_order_relaxed);
         return *this;
     }
     Logger& setConsoleLevel(LogLevel level)
     {
-        console_min_level_ = level;
+        console_min_level_.store(level, std::memory_order_relaxed);
         return *this;
     }
     Logger& setColorOutput(bool enabled)
@@ -204,14 +204,14 @@ private:
     std::condition_variable queue_cv_;
     std::condition_variable flush_cv_;
     std::queue<LogMessage> message_queue_;
-    LogLevel file_min_level_ = LogLevel::INFO;
-    LogLevel console_min_level_ = LogLevel::WARN;
+    std::atomic<LogLevel> file_min_level_{LogLevel::INFO};
+    std::atomic<LogLevel> console_min_level_{LogLevel::WARN};
     std::string current_date_;
     std::atomic<bool> initialized_{false};
     std::atomic<bool> running_{false};
     std::atomic<bool> flush_requested_{false};
     std::thread logger_thread_;
-    bool console_output_ = true;
+    std::atomic<bool> console_output_{true};
     bool color_output_ = true;
     bool show_source_location_ = true;
     bool show_timestamp_ = true;
